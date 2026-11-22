@@ -16,18 +16,32 @@ import json
 
 class CollectorService:
     def __init__(self):
-        self.client = httpx.AsyncClient(timeout=settings.collector_timeout)
+        token = (settings.trigger_token or "").strip()
+        headers = {"X-JobLens-Token": token} if token else {}
+        if not token:
+            logger.warning("未配置 TRIGGER_TOKEN，0.3.8+ 节点将返回 401")
+        self.client = httpx.AsyncClient(
+            timeout=settings.collector_timeout,
+            headers=headers,
+        )
         logger.info(f"采集器服务初始化: timeout={settings.collector_timeout}")
 
     def _get_base_url(self, host: str, port: int) -> str:
         return f"http://{host}:{port}"
+
+    def _ensure_ok(self, response: httpx.Response) -> None:
+        if response.status_code in (401, 403):
+            raise RuntimeError(
+                "节点鉴权失败：请检查 TRIGGER_TOKEN 与节点 /etc/JobLens/secrets.env 是否一致"
+            )
+        response.raise_for_status()
 
     async def get_jobs(self, host: str, port: int) -> List[JobInfo]:
         logger.debug(f"获取作业列表: host={host}, port={port}")
         try:
             base_url = self._get_base_url(host, port)
             response = await self.client.get(f"{base_url}/joblens/jobs")
-            response.raise_for_status()
+            self._ensure_ok(response)
             data = response.json()
             jobs = [JobInfo(**job) for job in data['jobs']]
             logger.debug(f"获取作业列表成功: host={host}, port={port}, 总数={len(jobs)}")
@@ -44,7 +58,7 @@ class CollectorService:
             if response.status_code == 404:
                 logger.debug(f"作业不存在: host={host}, port={port}, job_id={job_id}")
                 return None
-            response.raise_for_status()
+            self._ensure_ok(response)
             job = JobInfo(**response.json())
             logger.debug(f"获取作业详情成功: host={host}, port={port}, job_id={job_id}")
             return job
@@ -90,7 +104,7 @@ class CollectorService:
                     json=operation.model_dump(),
                 )
             
-            response.raise_for_status()
+            self._ensure_ok(response)
             logger.info(f"添加作业成功: host={host}, port={port}, job_id={job_id}")
             return True
         except Exception as e:
@@ -118,7 +132,7 @@ class CollectorService:
                 f"{base_url}/joblens/job",
                 json=operation.model_dump(),
             )
-            response.raise_for_status()
+            self._ensure_ok(response)
             logger.info(f"移除作业成功: host={host}, port={port}, job_id={job_id}")
             return True
         except Exception as e:
@@ -130,7 +144,7 @@ class CollectorService:
         try:
             base_url = self._get_base_url(host, port)
             response = await self.client.get(f"{base_url}/joblens/collectors/perf")
-            response.raise_for_status()
+            self._ensure_ok(response)
             data = response.json()
             if data['status'] != 'ok':
                 raise ValueError(f"采集器性能数据状态异常: {data['status']}")
@@ -146,7 +160,7 @@ class CollectorService:
         try:
             base_url = self._get_base_url(host, port)
             response = await self.client.get(f"{base_url}/joblens/writers/perf")
-            response.raise_for_status()
+            self._ensure_ok(response)
             data = response.json()
             if data['status'] != 'ok':
                 raise ValueError(f"Writer性能数据状态异常: {data['status']}")
@@ -165,7 +179,7 @@ class CollectorService:
             if response.status_code == 404:
                 logger.debug(f"Writer不存在: host={host}, port={port}, writer_name={writer_name}")
                 return None
-            response.raise_for_status()
+            self._ensure_ok(response)
             writer_info = WriterInfo(**response.json())
             logger.debug(f"获取Writer信息成功: host={host}, port={port}, writer_name={writer_name}")
             return writer_info
@@ -178,7 +192,7 @@ class CollectorService:
         try:
             base_url = self._get_base_url(host, port)
             response = await self.client.get(f"{base_url}/joblens/jobs/count")
-            response.raise_for_status()
+            self._ensure_ok(response)
             job_count = JobCount(**response.json())
             logger.debug(f"获取作业数量成功: host={host}, port={port}, count={job_count.job_count}")
             return job_count
@@ -204,7 +218,7 @@ class CollectorService:
         try:
             base_url = self._get_base_url(host, port)
             response = await self.client.get(f"{base_url}/metrics")
-            response.raise_for_status()
+            self._ensure_ok(response)
             metrics = response.text
             logger.debug(f"获取Prometheus指标成功: host={host}, port={port}, 长度={len(metrics)}")
             return metrics

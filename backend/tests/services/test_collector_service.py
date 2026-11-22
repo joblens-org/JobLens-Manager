@@ -426,6 +426,45 @@ class TestCollectorService:
         # 验证
         mock_client.aclose.assert_called_once()
 
+    @pytest.mark.asyncio
+    async def test_trigger_token_header_injected(self, monkeypatch):
+        """配置 TRIGGER_TOKEN 时，默认请求头携带 X-JobLens-Token"""
+        monkeypatch.setattr(
+            "backend.services.collector_service.settings.trigger_token", "tok-test"
+        )
+        service = CollectorService()
+        try:
+            assert service.client.headers["X-JobLens-Token"] == "tok-test"
+        finally:
+            await service.close()
+
+    @pytest.mark.asyncio
+    async def test_no_header_when_token_empty(self, monkeypatch):
+        """未配置 TRIGGER_TOKEN 时不注入该请求头"""
+        monkeypatch.setattr(
+            "backend.services.collector_service.settings.trigger_token", ""
+        )
+        service = CollectorService()
+        try:
+            assert "X-JobLens-Token" not in service.client.headers
+        finally:
+            await service.close()
+
+    @pytest.mark.asyncio
+    async def test_401_raises_auth_error(self, service, mock_client):
+        """节点返回 401 时抛出指向鉴权配置的 RuntimeError"""
+        # 准备mock响应（401，节点 fail-closed）
+        mock_response = Mock()
+        mock_response.status_code = 401
+        mock_client.get.return_value = mock_response
+
+        # 执行测试并验证异常
+        with pytest.raises(RuntimeError) as exc_info:
+            await service.get_jobs("localhost", 7592)
+
+        # 验证
+        assert "鉴权失败" in str(exc_info.value)
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

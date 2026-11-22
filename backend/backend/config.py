@@ -36,6 +36,10 @@ class Settings(BaseSettings):
         ge=0,
         description="缓存TTL(秒)"
     )
+    trigger_token: str = Field(
+        default="",
+        description="JobLens Trigger 统一鉴权令牌（X-JobLens-Token）"
+    )
     
     # ==================== 数据库初始化配置 ====================
     default_mode_name: str = Field(
