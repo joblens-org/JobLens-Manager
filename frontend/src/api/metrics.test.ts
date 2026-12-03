@@ -33,17 +33,20 @@ describe('metricsApi', () => {
   })
 
   it('getWriterInfo calls GET /metrics/services/{id}/writers/{name}', async () => {
-    mockGet.mockResolvedValue({ data: { name: 'wrt-1', type: 'file', config: {}, status: 'running', metrics_written: 100 } })
+    mockGet.mockResolvedValue({ data: { name: 'wrt-1', type: 'PrometheusExporterWriter', config_name: 'prom_config', series_count: 4, job_count: 2, invalid_samples: 1 } })
     const result = await metricsApi.getWriterInfo('svc-1', 'wrt-1')
     expect(mockGet).toHaveBeenCalledWith('/metrics/services/svc-1/writers/wrt-1')
-    expect(result.status).toBe('running')
+    expect(result.config_name).toBe('prom_config')
+    expect(result.series_count).toBe(4)
   })
 
   it('getAllMetrics calls GET /metrics/services/{id}/all', async () => {
-    mockGet.mockResolvedValue({ data: { service_id: 'svc-1', service_name: 'test', collectors: [], writers: [] } })
+    mockGet.mockResolvedValue({ data: { service_id: 'svc-1', service_name: 'test', collectors: null, writers: [], errors: { collectors: { status: 503, code: 'trigger_failed', message: 'offline' } } } })
     const result = await metricsApi.getAllMetrics('svc-1')
     expect(mockGet).toHaveBeenCalledWith('/metrics/services/svc-1/all')
     expect(result.service_id).toBe('svc-1')
+    expect(result.collectors).toBeNull()
+    expect(result.errors.collectors?.code).toBe('trigger_failed')
   })
 
   it('getPrometheusMetrics calls GET /metrics/services/{id}/prometheus', async () => {

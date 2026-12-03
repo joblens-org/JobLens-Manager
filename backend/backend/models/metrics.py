@@ -1,5 +1,7 @@
-from typing import Dict, List, Optional
-from pydantic import BaseModel
+from typing import List
+from pydantic import BaseModel, Field
+
+from .trigger import TriggerIssue
 
 
 class CollectorPerf(BaseModel):
@@ -34,16 +36,18 @@ class WriterPerf(BaseModel):
 class WriterInfo(BaseModel):
     name: str
     type: str
-    config: Dict
-    status: str
-    metrics_written: int
+    config_name: str
+    series_count: int
+    job_count: int
+    invalid_samples: int
 
 
 class ServiceMetrics(BaseModel):
     service_id: str
     service_name: str
-    collectors: List[CollectorPerf]
-    writers: List[WriterPerf]
+    collectors: List[CollectorPerf] | None
+    writers: List[WriterPerf] | None
+    errors: dict[str, TriggerIssue] = Field(default_factory=dict)
 
 
 class PrometheusMetrics(BaseModel):

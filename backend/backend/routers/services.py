@@ -1,3 +1,4 @@
+from backend.services.collector_service import JobLensStatus
 import re
 import json
 from datetime import datetime
@@ -312,6 +313,14 @@ async def get_service(service_id: str):
         raise HTTPException(status_code=500, detail=f"获取服务详情失败: {str(e)}")
 
 
+@router.get("/{service_id}/joblens-status", response_model=JobLensStatus)
+async def get_joblens_status(service_id: str):
+    service = await registry_service.get_service(service_id)
+    if not service:
+        raise HTTPException(status_code=404, detail="服务不存在")
+    return await collector_service.get_status(service.host, service.port)
+
+
 @router.get("/{service_id}/health", response_model=ServiceHealth)
 async def get_service_health(service_id: str):
     logger.info(f"获取服务健康状态: service_id={service_id}")
@@ -329,7 +338,7 @@ async def get_service_health(service_id: str):
             name=service.name,
             host=service.host,
             port=service.port,
-            registry_healthy=collector_healthy,
+            registry_healthy=service.status == "healthy",
             collector_healthy=collector_healthy,
             last_heartbeat=service.last_heartbeat,
             version=service.version,

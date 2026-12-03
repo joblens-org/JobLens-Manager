@@ -1,5 +1,8 @@
-from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings
+import json
+from typing import Annotated
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, NoDecode
 
 
 class Settings(BaseSettings):
@@ -38,9 +41,15 @@ class Settings(BaseSettings):
     )
     trigger_token: str = Field(
         default="",
+        repr=False,
         description="JobLens Trigger 统一鉴权令牌（X-JobLens-Token）"
     )
     
+    trigger_tokens: Annotated[dict[str, SecretStr], NoDecode] = Field(
+        default_factory=dict,
+        description="按 Registry host:port 配置节点令牌的 JSON 对象，优先于 TRIGGER_TOKEN",
+    )
+
     # ==================== 数据库初始化配置 ====================
     default_mode_name: str = Field(
         default="default",
@@ -99,6 +108,13 @@ class Settings(BaseSettings):
     )
 
     # ==================== 验证器 ====================
+    @field_validator('trigger_tokens', mode='before')
+    @classmethod
+    def parse_trigger_tokens(cls, value):
+        if isinstance(value, str):
+            return json.loads(value) if value.strip() else {}
+        return value
+
     @field_validator('registry_url')
     def validate_and_clean_url(cls, v):
         """验证URL格式并清理首尾空格，无协议时自动补 http://"""
@@ -112,6 +128,7 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         env_file_encoding = 'utf-8'
+        hide_input_in_errors = True
         case_sensitive = False  # 环境变量名大小写不敏感（Linux默认大写）
         # env_prefix = "APP_"    # 如需前缀，取消注释：所有环境变量需以 APP_ 开头
 

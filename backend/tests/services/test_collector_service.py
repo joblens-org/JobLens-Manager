@@ -1,470 +1,357 @@
-"""CollectorService的服务层测试"""
+"""Pin the Manager wire contract to JobLens ver-0.4.1 (no legacy fallback)."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
 import pytest
-import json
-from unittest.mock import AsyncMock, Mock, patch
+
+from backend.main import app
+from backend.config import settings
+from backend.routers import jobs, metrics
 from backend.services.collector_service import CollectorService
-from backend.models import (
-    JobInfo,
-    JobCount,
-    CollectorPerf,
-    WriterPerf,
-    WriterInfo,
-    JobOperation,
-    CondorJobOperation
-)
+
+JOB_ID = '18446744073709551614'
+HOST = 'node-a.test'
+PORT = 7592
+NODE = SimpleNamespace(service_id='node-a', name='Node A', host=HOST, port=PORT)
+RECORD = {
+    'JobID': JOB_ID, 'JobNativeID': '172.0', 'scheduler_type': 'condor',
+    'clusterName': 'pool.example', 'clusterTag': 'schedd.example', 'step_id': '',
+    'state': 'active', 'schema_version': 2, 'revision': 3, 'source': 'condor',
+    'identity_complete': True, 'mode': 'manual', 'desired_collectors': ['cpu'],
+    'pid_identities': [{'pid': 123, 'start_ticks': 456, 'boot_id': 'fixture'}],
+    'attributes': {'cluster_id': 172, 'proc_id': 0}, 'manager': None,
+}
+CREATE = {
+    'service_id': 'node-a', 'type': 'job.condor', 'JobPIDs': [123], 'Lens': ['cpu'],
+    'clusterName': 'pool.example', 'clusterTag': 'schedd.example',
+    'sub_attr': {'cluster_id': 172, 'proc_id': 0, 'starter_pid': 999,
+                 'slots_cgroup_path': '/sys/fs/cgroup/condor/test-job'},
+}
 
 
-class TestCollectorService:
-    """CollectorService测试类"""
-    
-    @pytest.fixture
-    def service(self):
-        """CollectorService实例"""
-        return CollectorService()
-    
-    @pytest.fixture
-    def mock_client(self, service):
-        """Mock HTTP客户端"""
-        mock_client = AsyncMock()
-        service.client = mock_client
-        return mock_client
-    
-    @pytest.fixture
-    def sample_job_info(self):
-        """示例作业信息"""
-        return {
-            "JobID": 123,
-            "jobtype": "condor",
-            "subtype": "batch",
-            "JobPIDs": [1001, 1002],
-            "CollectorNames": ["collector1", "collector2"]
-        }
-    
-    @pytest.fixture
-    def sample_collector_perf(self):
-        """示例采集器性能数据"""
-        return {
-            "name": "test-collector",
-            "call_cnt": 1000,
-            "err_cnt": 5,
-            "max_us": 150.0,
-            "mean_us": 45.3,
-            "min_us": 10.0,
-            "variance": 12.5,
-        }
-    
-    @pytest.fixture
-    def sample_writer_perf(self):
-        """示例写入器性能数据"""
-        return {
-            "name": "test-writer",
-            "call_cnt": 500,
-            "err_cnt": 2,
-            "max_us": 200.0,
-            "mean_us": 35.1,
-            "min_us": 8.0,
-            "variance": 9.3,
-        }
-    
-    @pytest.fixture
-    def sample_writer_info(self):
-        """示例写入器信息"""
-        return {
-            "name": "test-writer",
-            "type": "file",
-            "status": "active",
-            "config": {"path": "/tmp/output.log"},
-            "metrics_written": 100,
-        }
-    
-    @pytest.mark.asyncio
-    async def test_get_jobs(self, service, mock_client):
-        """测试获取作业列表"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "jobs": [
-                {
-                    "JobID": 1,
-                    "jobtype": "condor",
-                    "subtype": "batch",
-                    "JobPIDs": [1001],
-                    "CollectorNames": ["collector1"]
-                },
-                {
-                    "JobID": 2,
-                    "jobtype": "common",
-                    "subtype": "interactive",
-                    "JobPIDs": [2001],
-                    "CollectorNames": ["collector2"]
-                }
-            ]
-        }
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        jobs = await service.get_jobs("localhost", 7592)
-        
-        # 验证
-        assert len(jobs) == 2
-        assert jobs[0].JobID == 1
-        assert jobs[1].JobID == 2
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/jobs"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_get_job_found(self, service, mock_client, sample_job_info):
-        """测试获取存在的作业"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = sample_job_info
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        job_info = await service.get_job("localhost", 7592, "123")
-        
-        # 验证
-        assert job_info is not None
-        assert job_info.JobID == 123
-        assert job_info.jobtype == "condor"
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/jobs/123"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_get_job_not_found(self, service, mock_client):
-        """测试获取不存在的作业"""
-        # 准备mock响应（404）
-        mock_response = Mock()
-        mock_response.status_code = 404
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        job_info = await service.get_job("localhost", 7592, "999")
-        
-        # 验证
-        assert job_info is None
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/jobs/999"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_add_job_condor(self, service, mock_client):
-        """测试添加Condor作业"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_client.post.return_value = mock_response
-        
-        # 执行测试
-        result = await service.add_job(
-            host="localhost",
-            port=7592,
-            job_type="job.condor",
-            job_id=123,
-            job_pids=[1001, 1002],
-            lens=["lens1", "lens2"],
-            slot="slot-1"
-        )
-        
-        # 验证
-        assert result is True
-        mock_client.post.assert_called_once()
-        call_args = mock_client.post.call_args
-        assert call_args[0][0] == "http://localhost:7592/joblens/condor_job"
-        # 验证请求体包含slot字段
-        json_data = call_args[1]['json']
-        assert json_data['JobID'] == 123
-        assert json_data['slot'] == "slot-1"
-        assert json_data['type'] == "job.condor"
-    
-    @pytest.mark.asyncio
-    async def test_add_job_common(self, service, mock_client):
-        """测试添加普通作业"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_client.post.return_value = mock_response
-        
-        # 执行测试
-        result = await service.add_job(
-            host="localhost",
-            port=7592,
-            job_type="job.common",
-            job_id=456,
-            job_pids=[3001],
-            lens=["common-lens"]
-        )
-        
-        # 验证
-        assert result is True
-        mock_client.post.assert_called_once()
-        call_args = mock_client.post.call_args
-        assert call_args[0][0] == "http://localhost:7592/joblens/job"
-        json_data = call_args[1]['json']
-        assert json_data['JobID'] == 456
-        assert json_data['opt'] == "add"
-        assert json_data['type'] == "job.common"
-    
-    @pytest.mark.asyncio
-    async def test_remove_job(self, service, mock_client):
-        """测试移除作业"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_client.post.return_value = mock_response
-        
-        # 执行测试
-        result = await service.remove_job(
-            host="localhost",
-            port=7592,
-            job_type="job.condor",
-            job_id=789
-        )
-        
-        # 验证
-        assert result is True
-        mock_client.post.assert_called_once()
-        call_args = mock_client.post.call_args
-        assert call_args[0][0] == "http://localhost:7592/joblens/job"
-        json_data = call_args[1]['json']
-        assert json_data['JobID'] == 789
-        assert json_data['opt'] == "remove"
-        assert json_data['type'] == "job.condor"
-    
-    @pytest.mark.asyncio
-    async def test_get_collector_perf(self, service, mock_client, sample_collector_perf):
-        """测试获取采集器性能"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "status": "ok",
-            "collectors_perf": [sample_collector_perf]
-        }
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        collector_perfs = await service.get_collector_perf("localhost", 7592)
-        
-        # 验证
-        assert len(collector_perfs) == 1
-        assert collector_perfs[0].name == "test-collector"
-        assert collector_perfs[0].call_cnt == 1000
-        assert collector_perfs[0].mean_us == 45.3
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/collectors/perf"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_get_collector_perf_error_status(self, service, mock_client):
-        """测试获取采集器性能时状态错误"""
-        # 准备mock响应（状态不为ok）
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "status": "error",
-            "message": "Internal error"
-        }
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试并验证异常
-        with pytest.raises(Exception):
-            await service.get_collector_perf("localhost", 7592)
-    
-    @pytest.mark.asyncio
-    async def test_get_writer_perf(self, service, mock_client, sample_writer_perf):
-        """测试获取写入器性能"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "status": "ok",
-            "writers_perf": [sample_writer_perf]
-        }
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        writer_perfs = await service.get_writer_perf("localhost", 7592)
-        
-        # 验证
-        assert len(writer_perfs) == 1
-        assert writer_perfs[0].name == "test-writer"
-        assert writer_perfs[0].call_cnt == 500
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/writers/perf"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_get_writer_info_found(self, service, mock_client, sample_writer_info):
-        """测试获取存在的写入器信息"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = sample_writer_info
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        writer_info = await service.get_writer_info("localhost", 7592, "test-writer")
-        
-        # 验证
-        assert writer_info is not None
-        assert writer_info.name == "test-writer"
-        assert writer_info.type == "file"
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/writers/test-writer/info"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_get_writer_info_not_found(self, service, mock_client):
-        """测试获取不存在的写入器信息"""
-        # 准备mock响应（404）
-        mock_response = Mock()
-        mock_response.status_code = 404
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        writer_info = await service.get_writer_info("localhost", 7592, "non-existent")
-        
-        # 验证
-        assert writer_info is None
-    
-    @pytest.mark.asyncio
-    async def test_get_job_count(self, service, mock_client):
-        """测试获取作业数量"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {
-            "job_count": 42,
-            "status": "active"
-        }
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        job_count = await service.get_job_count("localhost", 7592)
-        
-        # 验证
-        assert job_count.job_count == 42
-        assert job_count.status == "active"
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/jobs/count"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_check_health_healthy(self, service, mock_client):
-        """测试检查采集器健康状态（健康）"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.content = json.dumps({"healthy": True})
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        is_healthy = await service.check_health("localhost", 7592)
-        
-        # 验证
-        assert is_healthy is True
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/joblens/healthy"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_check_health_unhealthy(self, service, mock_client):
-        """测试检查采集器健康状态（不健康）"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.content = json.dumps({"healthy": False})
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        is_healthy = await service.check_health("localhost", 7592)
-        
-        # 验证
-        assert is_healthy is False
-    
-    @pytest.mark.asyncio
-    async def test_check_health_exception(self, service, mock_client):
-        """测试检查采集器健康状态时发生异常"""
-        # 模拟异常
-        mock_client.get.side_effect = Exception("Connection failed")
-        
-        # 执行测试
-        is_healthy = await service.check_health("localhost", 7592)
-        
-        # 验证
-        assert is_healthy is False
-    
-    @pytest.mark.asyncio
-    async def test_get_prometheus_metrics(self, service, mock_client):
-        """测试获取Prometheus指标"""
-        # 准备mock响应
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.text = "# HELP test_metric Test metric\n# TYPE test_metric counter\ntest_metric 123"
-        mock_client.get.return_value = mock_response
-        
-        # 执行测试
-        metrics = await service.get_prometheus_metrics("localhost", 7592)
-        
-        # 验证
-        assert "test_metric" in metrics
-        mock_client.get.assert_called_once_with(
-            "http://localhost:7592/metrics"
-        )
-    
-    @pytest.mark.asyncio
-    async def test_close(self, service, mock_client):
-        """测试关闭客户端连接"""
-        # 执行测试
-        await service.close()
-        
-        # 验证
-        mock_client.aclose.assert_called_once()
+@pytest.fixture
+async def wire(monkeypatch):
+    clients = []
 
-    @pytest.mark.asyncio
-    async def test_trigger_token_header_injected(self, monkeypatch):
-        """配置 TRIGGER_TOKEN 时，默认请求头携带 X-JobLens-Token"""
-        monkeypatch.setattr(
-            "backend.services.collector_service.settings.trigger_token", "tok-test"
-        )
-        service = CollectorService()
-        try:
-            assert service.client.headers["X-JobLens-Token"] == "tok-test"
-        finally:
-            await service.close()
+    async def install(respond, token='manager-test-token'):
+        monkeypatch.setattr(settings, 'trigger_token', token)
+        collector = CollectorService()
+        transport = httpx.MockTransport(respond)
+        original = collector.client
+        collector.client = httpx.AsyncClient(transport=transport, headers=original.headers)
+        await original.aclose()
+        clients.append(collector)
+        registry = SimpleNamespace(get_service=AsyncMock(return_value=NODE),
+                                   get_services=AsyncMock(return_value=[NODE]))
+        for module in (jobs, metrics):
+            monkeypatch.setattr(module, 'collector_service', collector)
+            monkeypatch.setattr(module, 'registry_service', registry)
+        return collector
 
-    @pytest.mark.asyncio
-    async def test_no_header_when_token_empty(self, monkeypatch):
-        """未配置 TRIGGER_TOKEN 时不注入该请求头"""
-        monkeypatch.setattr(
-            "backend.services.collector_service.settings.trigger_token", ""
-        )
-        service = CollectorService()
-        try:
-            assert "X-JobLens-Token" not in service.client.headers
-        finally:
-            await service.close()
-
-    @pytest.mark.asyncio
-    async def test_401_raises_auth_error(self, service, mock_client):
-        """节点返回 401 时抛出指向鉴权配置的 RuntimeError"""
-        # 准备mock响应（401，节点 fail-closed）
-        mock_response = Mock()
-        mock_response.status_code = 401
-        mock_client.get.return_value = mock_response
-
-        # 执行测试并验证异常
-        with pytest.raises(RuntimeError) as exc_info:
-            await service.get_jobs("localhost", 7592)
-
-        # 验证
-        assert "鉴权失败" in str(exc_info.value)
+    yield install
+    for collector in clients:
+        await collector.close()
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+@pytest.fixture
+async def api():
+    transport = httpx.ASGITransport(app=app, client=('127.0.0.1', 12345))
+    async with httpx.AsyncClient(transport=transport, base_url='http://manager.test') as client:
+        yield client
+
+
+@pytest.mark.asyncio
+async def test_lists_all_v2_pages_with_exact_job_id(wire, api):
+    calls = []
+
+    def respond(req):
+        calls.append(req.url.params.get('cursor'))
+        assert req.url.path == '/joblens/v2/jobs'
+        assert req.headers['X-JobLens-Token'] == 'manager-test-token'
+        first = len(calls) == 1
+        return httpx.Response(200, json={
+            'status': 'ok', 'snapshot_revision': 3,
+            'records': [RECORD if first else dict(RECORD, JobID='12345')],
+            'next_cursor': 'opaque+/=' if first else None,
+        })
+
+    await wire(respond)
+    response = await api.get('/api/jobs?service_ids=node-a')
+    assert response.status_code == 200
+    assert [item['JobID'] for item in response.json()[0]['jobs']] == [JOB_ID, '12345']
+    assert calls == [None, 'opaque+/=']
+
+
+@pytest.mark.asyncio
+async def test_condor_create_uses_native_facts_and_assigned_handle(wire, api):
+    import json
+    calls = []
+
+    def respond(req):
+        calls.append((req.method, req.url.path))
+        if req.url.path == '/joblens/collectors/status':
+            return httpx.Response(200, json={'status': 'ok', 'collectors': [{'name': 'cpu', 'scope': 'job'}]})
+        if req.method == 'POST':
+            assert json.loads(req.content) == {
+                'type': 'job.condor', 'JobPIDs': [123], 'Lens': ['cpu'],
+                'clusterName': 'pool.example', 'clusterTag': 'schedd.example',
+                'sub_attr': {'cluster_id': 172, 'proc_id': 0,
+                             'collector_host': 'pool.example', 'scheduler_name': 'schedd.example',
+                             'starter_pid': 999, 'slots_cgroup_path': '/sys/fs/cgroup/condor/test-job'},
+            }
+            return httpx.Response(200, json={'status': 'success', 'JobID': JOB_ID,
+                                            'revision': 3, 'mode': 'manual', 'desired_collectors': ['cpu']})
+        return httpx.Response(200, json=dict(RECORD, status='ok'))
+
+    await wire(respond)
+    response = await api.post('/api/jobs', json=CREATE)
+    assert response.status_code == 200
+    assert response.json()['JobID'] == JOB_ID
+    assert calls == [('GET', '/joblens/collectors/status'),
+                     ('POST', '/joblens/v2/jobs'), ('GET', f'/joblens/v2/jobs/{JOB_ID}')]
+
+
+@pytest.mark.asyncio
+async def test_delete_erases_by_handle_and_stop_retains(wire, api):
+    calls = []
+
+    def respond(req):
+        calls.append((req.method, req.url.path))
+        if req.method == 'DELETE':
+            return httpx.Response(200, json={'status': 'success', 'mode': 'erase',
+                'record_retained': False, 'deleted_count': 1, 'erased_instances': [JOB_ID]})
+        return httpx.Response(200, json={'status': 'success', 'mode': 'stop',
+                'record_retained': True, 'stopped_count': 1, 'stopped_instances': [JOB_ID], 'apply_errors': []})
+
+    await wire(respond)
+    response = await api.delete(f'/api/jobs/{JOB_ID}?service_id=node-a')
+    assert response.status_code == 200
+    response = await api.post(f'/api/jobs/{JOB_ID}/stop?service_id=node-a')
+    assert response.status_code == 200
+    assert response.json()['record_retained'] is True
+    assert calls == [('DELETE', f'/joblens/v2/jobs/{JOB_ID}'), ('POST', f'/joblens/v2/jobs/{JOB_ID}/stop')]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('status', 'body', 'expected'), [
+    (403, {'code': 'forbidden', 'error': 'invalid token'}, 'trigger_auth_failed'),
+    (503, {'code': 'auth_unconfigured', 'error': 'not configured'}, 'auth_unconfigured'),
+    (404, None, 'trigger_v2_unsupported'),
+])
+async def test_node_errors_never_become_successful_empty_result(wire, api, status, body, expected):
+    calls = []
+
+    def respond(req):
+        calls.append(req.url.path)
+        if body is None:
+            return httpx.Response(status, text='<html>Not Found</html>')
+        return httpx.Response(status, json=body)
+
+    await wire(respond)
+    response = await api.get('/api/jobs?service_ids=node-a')
+    assert response.status_code == 200
+    assert response.json()[0]['error']['code'] == expected
+    assert response.json()[0]['jobs'] is None
+    assert calls == ['/joblens/v2/jobs']
+
+
+@pytest.mark.asyncio
+async def test_reads_current_writer_info_and_keeps_performance_error(wire, api):
+    writer_info = {'name': 'prmxs_writer', 'type': 'PrometheusExporterWriter',
+                   'config_name': 'prom_cfg', 'series_count': 4, 'job_count': 2, 'invalid_samples': 1}
+
+    def respond(req):
+        if req.url.path.endswith('/info'):
+            return httpx.Response(200, json=writer_info)
+        if req.url.path == '/joblens/writers/perf':
+            return httpx.Response(200, json={'status': 'ok', 'writers_perf': []})
+        return httpx.Response(503, json={'error': 'internal error', 'request_id': 'fixture'})
+
+    await wire(respond)
+    info = await api.get('/api/metrics/services/node-a/writers/prmxs_writer')
+    assert info.status_code == 200
+    assert info.json() == writer_info
+    summary = (await api.get('/api/metrics/services/node-a/all')).json()
+    assert summary['collectors'] is None
+    assert summary['writers'] == []
+    assert summary['errors']['collectors']['status'] == 503
+
+
+@pytest.mark.asyncio
+async def test_missing_manager_token_fails_locally_but_public_metrics_stay_public(wire, api):
+    calls = []
+
+    def respond(req):
+        calls.append(req.url.path)
+        assert 'X-JobLens-Token' not in req.headers
+        return httpx.Response(200, text='# fixture\n')
+
+    await wire(respond, token=' ')
+    response = await api.get('/api/jobs/node-a/count')
+    assert response.status_code == 503
+    assert response.json()['detail']['code'] == 'trigger_token_missing'
+    response = await api.get('/api/metrics/services/node-a/prometheus')
+    assert response.status_code == 200
+    assert calls == ['/metrics']
+
+
+@pytest.mark.asyncio
+async def test_node_specific_token_overrides_default_without_sending_it_to_public_path(wire, monkeypatch):
+    monkeypatch.setenv('TRIGGER_TOKENS', '{"node-a.test:7592":"node-token"}')
+    monkeypatch.setattr(settings, 'trigger_tokens', type(settings)().trigger_tokens, raising=False)
+    calls = []
+
+    def respond(req):
+        calls.append((req.url.host, req.url.path, req.headers.get('X-JobLens-Token')))
+        if req.url.path == '/metrics':
+            return httpx.Response(200, text='# fixture\n')
+        return httpx.Response(200, json={'status': 'ok', 'job_count': 1})
+
+    collector = await wire(respond)
+    await collector.get_job_count(HOST, PORT)
+    await collector.get_job_count('node-b.test', PORT)
+    await collector.get_prometheus_metrics(HOST, PORT)
+    assert calls == [(HOST, '/joblens/v2/jobs/count', 'node-token'),
+                     ('node-b.test', '/joblens/v2/jobs/count', 'manager-test-token'),
+                     (HOST, '/metrics', None)]
+
+
+@pytest.mark.asyncio
+async def test_collection_read_update_reset_use_current_revision(wire, api):
+    import json
+    selection = {'JobID': JOB_ID, 'revision': 42, 'mode': 'manual', 'desired_collectors': ['cpu'],
+                 'applied_collectors': [], 'draining': False, 'errors': []}
+    calls = []
+
+    def respond(req):
+        assert req.url.path == f'/joblens/v2/jobs/{JOB_ID}/collection'
+        calls.append(req.method)
+        if req.method == 'GET':
+            return httpx.Response(200, json={'status': 'ok', **selection})
+        if req.method == 'PUT':
+            assert json.loads(req.content) == {'collectors': ['cpu'], 'expected_revision': 42}
+            return httpx.Response(200, json={'status': 'accepted', 'targets': [selection]})
+        assert not req.content
+        return httpx.Response(200, json={'status': 'accepted', 'targets': [dict(selection, mode='auto')]})
+
+    await wire(respond)
+    url = f'/api/jobs/{JOB_ID}/collection?service_id=node-a'
+    status = await api.get(url)
+    assert status.json()['applied_collectors'] == []
+    edited = await api.put(url, json={'collectors': ['cpu'], 'expected_revision': 42})
+    assert edited.json()['targets'][0]['desired_collectors'] == ['cpu']
+    reset = await api.delete(url)
+    assert reset.json()['targets'][0]['mode'] == 'auto'
+    assert calls == ['GET', 'PUT', 'DELETE']
+
+
+@pytest.mark.asyncio
+async def test_cursor_conflict_never_leaks_partial_snapshot(wire, api):
+    def respond(req):
+        if req.url.params.get('cursor'):
+            return httpx.Response(409, json={'code': 'cursor_invalidated', 'message': 'refresh needed'})
+        return httpx.Response(200, json={'status': 'ok', 'records': [RECORD],
+                                         'snapshot_revision': 1, 'next_cursor': 'next'})
+
+    await wire(respond)
+    result = (await api.get('/api/jobs?service_ids=node-a')).json()[0]
+    assert result['jobs'] is None
+    assert result['error']['code'] == 'cursor_invalidated'
+
+
+@pytest.mark.asyncio
+async def test_job_not_found_is_distinct_from_v2_missing(wire, api):
+    await wire(lambda req: httpx.Response(404, json={'code': 'not_found', 'message': 'no job'}))
+    response = await api.get(f'/api/jobs/{JOB_ID}?service_id=node-a')
+    assert response.status_code == 404
+    assert response.json()['detail']['code'] == 'not_found'
+
+
+@pytest.mark.asyncio
+async def test_unsupported_identity_does_not_retry_create_as_update(wire, api):
+    calls = []
+
+    def respond(req):
+        calls.append((req.method, req.url.path))
+        if req.url.path == '/joblens/collectors/status':
+            return httpx.Response(200, json={'status': 'ok', 'collectors': [{'name': 'cpu', 'scope': 'job'}]})
+        return httpx.Response(409, json={'code': 'already_exists', 'message': 'duplicate'})
+
+    await wire(respond)
+    response = await api.post('/api/jobs', json=CREATE)
+    assert response.status_code == 409
+    assert response.json()['detail']['code'] == 'already_exists'
+    assert calls == [('GET', '/joblens/collectors/status'), ('POST', '/joblens/v2/jobs')]
+
+
+@pytest.mark.asyncio
+async def test_manager_uses_v2_subsystem_status_and_separate_public_liveness(wire, api, monkeypatch):
+    from backend.routers import services
+
+    probes = []
+
+    def respond(req):
+        probes.append(req.url.path)
+        if req.url.path == '/joblens/healthy':
+            assert 'X-JobLens-Token' not in req.headers
+            return httpx.Response(200, json={'healthy': True})
+        return httpx.Response(200, json={'status': 'healthy', 'store': {'enabled': True}, 'instances': {'active': 3},
+                                        'state': 'degraded', 'sources': [{'name': 'condor', 'started': False,
+                                                                           'start_note': 'fixture source failure'}],
+                                        'last_scan_complete': False, 'last_error': 'fixture probe failed'})
+
+    collector = await wire(respond)
+    service = SimpleNamespace(**vars(NODE), status='unhealthy', last_heartbeat=None, version='0.4.1')
+    monkeypatch.setattr(services, 'collector_service', collector)
+    monkeypatch.setattr(services, 'registry_service', SimpleNamespace(get_service=AsyncMock(return_value=service)))
+    health = await api.get('/api/services/node-a/health')
+    assert health.json()['collector_healthy'] is True
+    assert health.json()['registry_healthy'] is False
+    status = await api.get('/api/services/node-a/joblens-status')
+    assert status.json()['status'] == 'healthy'
+    assert status.json()['state'] == 'degraded'
+    assert status.json()['sources'][0]['start_note'] == 'fixture source failure'
+    assert status.json()['last_scan_complete'] is False
+    assert probes == ['/joblens/healthy', '/joblens/v2/status']
+
+
+def test_empty_compose_override_does_not_prevent_manager_start(monkeypatch):
+    monkeypatch.setenv('TRIGGER_TOKENS', '')
+    monkeypatch.setenv('TRIGGER_TOKEN', 'synthetic-placeholder')
+    config = type(settings)(_env_file=None)
+    assert config.trigger_tokens == {}
+    assert config.trigger_token == 'synthetic-placeholder'
+
+
+@pytest.mark.asyncio
+async def test_creation_options_are_configured_job_collectors_only(wire, api):
+    def respond(req):
+        assert req.url.path == '/joblens/collectors/status'
+        return httpx.Response(200, json={'status': 'ok', 'collectors': [
+            {'name': 'site_cpu', 'scope': 'job'}, {'name': 'site_load', 'scope': 'system'},
+            {'name': 'unknown_type', 'scope': 'undefined'},
+        ]})
+
+    await wire(respond)
+    response = await api.get('/api/jobs/node-a/collectors')
+    assert response.status_code == 200
+    assert response.json() == ['site_cpu']
+
+
+@pytest.mark.asyncio
+async def test_create_requires_collectors_still_configured_on_target(wire, api):
+    calls = []
+
+    def respond(req):
+        calls.append((req.method, req.url.path))
+        assert req.method == 'GET'
+        assert req.url.path == '/joblens/collectors/status'
+        return httpx.Response(200, json={'status': 'ok', 'collectors': [{'name': 'cpu', 'scope': 'job'},
+                                                                       {'name': 'sys', 'scope': 'system'}]})
+
+    await wire(respond)
+    response = await api.post('/api/jobs', json={'service_id': 'node-a', 'type': 'job.common', 'JobPIDs': [123], 'Lens': ['cpu', 'sys', 'stale']})
+    assert response.status_code == 400
+    assert response.json()['detail']['code'] == 'unknown_collector'
+    assert calls == [('GET', '/joblens/collectors/status')]

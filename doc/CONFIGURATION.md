@@ -6,6 +6,8 @@
 |-----------|---------|-------------|
 | `REGISTRY_URL` | `http://localhost:8080` | Registry service URL |
 | `COLLECTOR_TIMEOUT` | `5.0` | Collector request timeout (seconds) |
+| `TRIGGER_TOKEN` | *(empty)* | Default server-side token for protected node Trigger requests |
+| `TRIGGER_TOKENS` | *(empty)* | JSON object mapping exact Registry `host:port` to a node-specific token; overrides `TRIGGER_TOKEN` for those nodes |
 | `CACHE_TTL` | `30` | In-memory cache TTL (seconds) |
 | `ETCD_HOST` | `localhost` | ETCD host address |
 | `ETCD_PORT` | `2379` | ETCD port |
@@ -39,6 +41,10 @@ DEFAULT_ROLE_NAME=default
 ```
 
 > All parameters are defined in [backend/backend/config.py](backend/backend/config.py). The `Settings` class uses `pydantic-settings` with priority: **environment variables > `.env` file > defaults**.
+
+### Node Trigger credentials
+
+Inject `TRIGGER_TOKEN` or `TRIGGER_TOKENS` into the Manager **backend container** from deployment secrets; never put token values in versioned configuration, the frontend, or Registry metadata. Values must match the node's `JOBLENS_TRIGGER_TOKEN`. Each `TRIGGER_TOKENS` key uses the Registry address, e.g. `worker.example:7592`. With no token matching a node, protected operations report a configuration error; public process health and Prometheus metrics remain available. Ensure the Registry address resolves and reaches the actual Trigger listener from the Manager container. After injecting credentials, recreate the backend container to apply its new environment and verify a protected request, not just Registry heartbeat.
 
 ### URL Validation
 The `REGISTRY_URL` is automatically validated: if no protocol is specified, `http://` is prepended. Whitespace is trimmed.

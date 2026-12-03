@@ -1,4 +1,5 @@
 import { apiClient } from './config'
+import type { TriggerIssue } from './job'
 
 // export interface CollectorPerf {
 //   name: string
@@ -41,16 +42,18 @@ export interface WriterPerf {
 export interface WriterInfo {
   name: string
   type: string
-  config: Record<string, unknown>
-  status: string
-  metrics_written: number
+  config_name: string
+  series_count: number
+  job_count: number
+  invalid_samples: number
 }
 
 export interface ServiceMetrics {
   service_id: string
   service_name: string
-  collectors: CollectorPerf[]
-  writers: WriterPerf[]
+  collectors: CollectorPerf[] | null
+  writers: WriterPerf[] | null
+  errors: Partial<Record<'collectors' | 'writers', TriggerIssue>>
 }
 
 export interface PrometheusMetrics {
@@ -83,7 +86,7 @@ export const metricsApi = {
   },
 
   async getWriterInfo(serviceId: string, writerName: string): Promise<WriterInfo> {
-    const response = await apiClient.get(`/metrics/services/${serviceId}/writers/${writerName}`)
+    const response = await apiClient.get(`/metrics/services/${serviceId}/writers/${encodeURIComponent(writerName)}`)
     return response.data
   },
 

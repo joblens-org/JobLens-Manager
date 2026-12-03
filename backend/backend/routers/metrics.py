@@ -4,6 +4,7 @@ from typing import List
 from backend.services import RegistryService, CollectorService
 from backend.models import CollectorPerf, WriterPerf, WriterInfo, ServiceMetrics, PrometheusMetrics
 from backend.common.logger import logger
+from backend.services.collector_service import TriggerError
 
 router = APIRouter()
 registry_service = RegistryService()
@@ -47,11 +48,7 @@ async def get_writer_info(service_id: str, writer_name: str):
         if not service:
             raise HTTPException(status_code=404, detail="服务不存在")
         
-        writer_info = await collector_service.get_writer_info(service.host, service.port, writer_name)
-        if not writer_info:
-            raise HTTPException(status_code=404, detail="Writer不存在")
-        
-        return writer_info
+        return await collector_service.get_writer_info(service.host, service.port, writer_name)
     except HTTPException:
         raise
     except Exception as e:
@@ -72,18 +69,24 @@ async def get_all_metrics(service_id: str):
             return_exceptions=True,
         )
         
-        if isinstance(collectors, Exception):
-            logger.warning(f"采集器指标获取失败: service_id={service_id}, host={service.host}, port={service.port}, error={str(collectors)}")
-            collectors = []
-        if isinstance(writers, Exception):
-            logger.warning(f"Writer指标获取失败: service_id={service_id}, host={service.host}, port={service.port}, error={str(writers)}")
-            writers = []
-        
+        errors = {}
+        if isinstance(collectors, TriggerError):
+            errors['collectors'] = collectors.issue
+            collectors = None
+        elif isinstance(collectors, BaseException):
+            raise collectors
+        if isinstance(writers, TriggerError):
+            errors['writers'] = writers.issue
+            writers = None
+        elif isinstance(writers, BaseException):
+            raise writers
+
         return ServiceMetrics(
             service_id=service_id,
-            service_name=service.name,
-            collectors=collectors if isinstance(collectors, list) else [],
-            writers=writers if isinstance(writers, list) else [],
+            service_name=service.name or service_id,
+            collectors=collectors,
+            writers=writers,
+            errors=errors,
         )
     except HTTPException:
         raise

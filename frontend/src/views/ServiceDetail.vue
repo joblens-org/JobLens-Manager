@@ -66,6 +66,17 @@
                 {{ health.collector_healthy ? t('common.healthy') : t('common.unhealthy') }}
               </el-tag>
             </el-descriptions-item>
+            <el-descriptions-item :label="t('service.jobLensStoreStatus')">
+              <el-tag v-if="jobLensStatus" :type="jobLensStatus.status === 'healthy' ? 'success' : 'warning'" size="small">
+                {{ jobLensStatus.status }}
+              </el-tag>
+              <span v-else>{{ statusError || t('service.notAvailable') }}</span>
+            </el-descriptions-item>
+            <el-descriptions-item v-if="jobLensStatus" :label="t('service.jobLensDiscoveryStatus')">
+              <el-tag :type="discoveryState === 'healthy' ? 'success' : 'warning'" size="small">{{ discoveryState }}</el-tag>
+              <div v-if="jobLensStatus.last_error">{{ jobLensStatus.last_error }}</div>
+              <div v-for="source in discoveryFailures" :key="source.name">{{ source.name }}: {{ source.start_note }}</div>
+            </el-descriptions-item>
           </el-descriptions>
         </el-card>
       </el-col>
@@ -75,7 +86,8 @@
           <template #header>
             <span class="card-title">{{ t('service.jobCount') }}</span>
           </template>
-          <div v-if="jobCount">
+          <el-alert v-if="countError" type="error" :closable="false" :title="countError" />
+          <div v-else-if="jobCount">
             <div class="stat-item">
               <div class="stat-label">{{ t('service.totalJobs') }}</div>
               <div class="stat-value">{{ jobCount.job_count }}</div>
@@ -104,7 +116,8 @@
           <template #header>
             <span class="card-title">{{ t('service.collectorPerf') }}</span>
           </template>
-          <div class="table-wrapper">
+          <el-alert v-if="collectorError" type="error" :closable="false" :title="collectorError" />
+          <div v-else class="table-wrapper">
             <el-table
               :data="collectorPerfList"
               style="width: 100%"
@@ -142,7 +155,8 @@
           <template #header>
             <span class="card-title">{{ t('service.writerPerf') }}</span>
           </template>
-          <div class="table-wrapper">
+          <el-alert v-if="writerError" type="error" :closable="false" :title="writerError" />
+          <div v-else class="table-wrapper">
             <el-table
               :data="writerPerfList"
               style="width: 100%"
@@ -239,17 +253,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { i18n } from '@/locales'
 import { useRouter } from 'vue-router'
 import { useIntervalFn } from '@vueuse/core'
 import { dayjs, ElMessage } from 'element-plus'
-import { serviceApi, jobApi, metricsApi, modesApi, rolesApi } from '@/api'
+import { serviceApi, jobApi, metricsApi, modesApi, rolesApi, triggerErrorMessage } from '@/api'
 import type {
   ServiceInfo,
   ServiceHealth,
-  ServiceMetrics,
+  JobLensStatus,
   JobCount,
   WriterPerf,
   CollectorPerf,
@@ -265,8 +279,21 @@ const props = defineProps<{
 
 const service = ref<ServiceInfo>({} as ServiceInfo)
 const health = ref<ServiceHealth>({} as ServiceHealth)
-const metrics = ref<ServiceMetrics>({} as ServiceMetrics)
-const jobCount = ref<JobCount>({} as JobCount)
+const jobCount = ref<JobCount | null>(null)
+const jobLensStatus = ref<JobLensStatus | null>(null)
+const discoveryState = computed(() => {
+  const sources = jobLensStatus.value?.sources
+  return jobLensStatus.value?.state ?? (sources && !Array.isArray(sources) ? sources.state : null) ?? t('service.notAvailable')
+})
+const discoveryFailures = computed(() => {
+  const sources = jobLensStatus.value?.sources
+  return Array.isArray(sources) ? sources.filter(source => !source.started) : []
+})
+const countError = ref('')
+const statusError = ref('')
+const collectorError = ref('')
+const writerError = ref('')
+let refreshingNode = false
 const isMobile = ref(window.innerWidth <= 768)
 const collectorPerfList = ref<CollectorPerf[]>([])
 const writerPerfList = ref<WriterPerf[]>([])
@@ -310,25 +337,43 @@ const handleResize = () => {
   isMobile.value = window.innerWidth <= 768
 }
 
-const loadData = async () => {
+const refreshNode = async () => {
+  if (refreshingNode) return
+  refreshingNode = true
   try {
-    const [serviceData, healthData, metricsData, jobCountData] = await Promise.all([
-      serviceApi.getService(props.id),
-      serviceApi.getServiceHealth(props.id),
+    const [metrics, count, status] = await Promise.allSettled([
       metricsApi.getAllMetrics(props.id),
       jobApi.getJobCount(props.id),
+      serviceApi.getJobLensStatus(props.id),
     ])
+    if (metrics.status === 'fulfilled') {
+      collectorPerfList.value = metrics.value.collectors ?? []
+      writerPerfList.value = metrics.value.writers ?? []
+      collectorError.value = metrics.value.errors.collectors?.message ?? ''
+      writerError.value = metrics.value.errors.writers?.message ?? ''
+    } else {
+      collectorError.value = writerError.value = triggerErrorMessage(metrics.reason, t('common.loadFailed'))
+    }
+    jobCount.value = count.status === 'fulfilled' ? count.value : null
+    countError.value = count.status === 'rejected' ? triggerErrorMessage(count.reason, t('common.loadFailed')) : ''
+    jobLensStatus.value = status.status === 'fulfilled' ? status.value : null
+    statusError.value = status.status === 'rejected' ? triggerErrorMessage(status.reason, t('common.loadFailed')) : ''
+  } finally {
+    refreshingNode = false
+  }
+}
 
+const loadData = async () => {
+  try {
+    const [serviceData, healthData] = await Promise.all([
+      serviceApi.getService(props.id), serviceApi.getServiceHealth(props.id),
+    ])
     service.value = serviceData
     health.value = healthData
-    metrics.value = metricsData
-    jobCount.value = jobCountData
-    writerPerfList.value = await metricsApi.getWriterPerformance(props.id)
-    collectorPerfList.value = await metricsApi.getCollectorPerformance(props.id)
   } catch (error) {
-    console.error('加载服务详情失败:', error)
-    ElMessage.error(t('common.loadFailed'))
+    ElMessage.error(triggerErrorMessage(error, t('common.loadFailed')))
   }
+  await refreshNode()
 }
 
 // 加载筛选选项（用于获取角色名称）- 使用缓存避免重复拉取
@@ -537,26 +582,16 @@ function parseBuild(str = '') {
   }
 }
 
+const { pause, resume } = useIntervalFn(refreshNode, 5000, { immediate: false })
 onMounted(() => {
-  loadData()
-  loadFilterOptions() // 加载筛选选项，用于获取角色名称
+  void loadData()
+  void loadFilterOptions()
   window.addEventListener('resize', handleResize)
-  const { pause } = useIntervalFn(async () => {
-    try {
-      const [metricsData, jobCountData] = await Promise.all([
-        metricsApi.getAllMetrics(props.id),
-        jobApi.getJobCount(props.id),
-      ])
-      metrics.value = metricsData
-      jobCount.value = jobCountData
-      /* 如果后端把 WriterPerf 单独放了一个接口，也在这里一起拉 */
-      writerPerfList.value = await metricsApi.getWriterPerformance(props.id)
-      collectorPerfList.value = await metricsApi.getCollectorPerformance(props.id)
-    } catch (e) {
-      console.error('定时刷新失败:', e)
-    }
-  }, 5000)
-  onUnmounted(() => pause())
+  resume()
+})
+onUnmounted(() => {
+  pause()
+  window.removeEventListener('resize', handleResize)
 })
 </script>
 

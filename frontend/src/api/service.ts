@@ -45,6 +45,16 @@ export interface ServiceHealth {
   version?: string
 }
 
+export interface JobLensStatus {
+  status: 'healthy' | 'degraded' | 'initializing' | 'disabled'
+  instances: Record<string, number>
+  store: Record<string, unknown>
+  state: string | null
+  sources: { name: string; started: boolean; start_note: string }[] | { state: string } | null
+  last_scan_complete: boolean | null
+  last_error: string | null
+}
+
 export interface RegistryStats {
   total_services: number
   healthy_services: number
@@ -59,6 +69,11 @@ export interface RegistryHealth {
 }
 
 export const serviceApi = {
+  async getJobLensStatus(serviceId: string): Promise<JobLensStatus> {
+    const response = await apiClient.get(`/services/${serviceId}/joblens-status`)
+    return response.data
+  },
+
   async getServices(
     healthyOnly = false,
     unhealthyOnly = false,

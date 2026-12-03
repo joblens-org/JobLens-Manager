@@ -57,11 +57,19 @@ All business API endpoints require JWT authentication (except `/api/auth/login` 
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/jobs` | Job list |
-| GET | `/api/jobs/{job_id}` | Job details |
+| GET | `/api/jobs?service_ids={ids}` | Per-node job list; consumes the node cursor, returning `jobs` or the node `error` |
+| GET | `/api/jobs/{job_id}?service_id={id}` | Job resource by node-local decimal string ID |
 | POST | `/api/jobs` | Create job (condor/common) |
-| DELETE | `/api/jobs/{job_id}` | Delete job |
+| DELETE | `/api/jobs/{job_id}?service_id={id}` | Erase/retire the job record |
+| POST | `/api/jobs/{job_id}/stop?service_id={id}` | Stop collection and retain the record |
+| GET | `/api/jobs/{job_id}/collection?service_id={id}` | Desired and applied collectors |
+| PUT | `/api/jobs/{job_id}/collection?service_id={id}` | Replace desired collectors with `collectors` and optional `expected_revision` |
+| DELETE | `/api/jobs/{job_id}/collection?service_id={id}` | Reset the job to automatic collection policy |
+| GET | `/api/services/{id}/joblens-status` | Job subsystem status, independent of process liveness |
 | GET | `/api/jobs/{service_id}/count` | Job count for a service |
+| GET | `/api/jobs/{service_id}/collectors` | Names of job-scoped collectors configured on the node |
+
+The Manager requires the JobLens 0.4.1 Trigger v2 contract for jobs. Job creation accepts `service_id`, `type`, `JobPIDs`, and `Lens`. For `job.condor`, include `clusterName` (pool), `clusterTag` (Schedd), and `sub_attr` with integer `cluster_id` and `proc_id`. Provide PIDs local to the selected node and collector names configured on that node. Optional Condor `sub_attr.starter_pid` and `sub_attr.slots_cgroup_path` allow explicit execution evidence, such as when the job PID is not a direct child of its starter. Trigger still validates that evidence on the node. The node allocates `JobID`; callers do not supply it. The response uses the v2 record shape (`JobNativeID`, `pid_identities`, `desired_collectors`, `state`, etc.). A collection command being accepted does not mean collectors are already attached.
 
 ---
 
@@ -71,8 +79,8 @@ All business API endpoints require JWT authentication (except `/api/auth/login` 
 |--------|------|-------------|
 | GET | `/api/metrics/services/{id}/collectors` | Collector performance metrics |
 | GET | `/api/metrics/services/{id}/writers` | Writer performance metrics |
-| GET | `/api/metrics/services/{id}/writers/{name}` | Writer details |
-| GET | `/api/metrics/services/{id}/all` | All metrics combined |
+| GET | `/api/metrics/services/{id}/writers/{name}` | Prometheus writer details: `config_name`, `series_count`, `job_count`, `invalid_samples` |
+| GET | `/api/metrics/services/{id}/all` | Combined perf; a failed section is `null` with its cause in `errors`, not an empty list |
 | GET | `/api/metrics/services/{id}/prometheus` | Prometheus-compatible metrics |
 | GET | `/api/metrics/registry` | Registry metrics |
 

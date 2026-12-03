@@ -112,6 +112,13 @@
           <div class="result-count">{{ $t('job.totalRecords', { count: filteredJobs.length }) }}</div>
         </div>
 
+        <el-alert
+          v-for="node in failedNodes"
+          :key="node.service_id"
+          type="error"
+          :closable="false"
+          :title="`${node.service_name}: ${node.error?.message}`"
+        />
         <el-table
           v-loading="loading"
           :data="pageJobs"
@@ -124,58 +131,53 @@
             min-width="150"
             :show-overflow-tooltip="true"
           />
-          <el-table-column prop="JobID" :label="$t('job.jobId')" width="100" />
-          <el-table-column prop="subtype" :label="$t('job.jobType')" width="120">
+          <el-table-column prop="JobID" :label="$t('job.jobId')" min-width="160" show-overflow-tooltip />
+          <el-table-column prop="JobNativeID" :label="$t('job.nativeId')" min-width="120" />
+          <el-table-column prop="state" :label="$t('job.state')" width="90" />
+          <el-table-column prop="scheduler_type" :label="$t('job.jobType')" width="120">
             <template #default="{ row }">
-              <el-tag size="small">{{ row.subtype }}</el-tag>
+              <el-tag size="small">{{ row.scheduler_type || $t('job.commonJob') }}</el-tag>
             </template>
           </el-table-column>
           <el-table-column :label="$t('job.processId')" min-width="150">
             <template #default="{ row }">
               <div class="tag-list">
                 <el-tag
-                  v-for="pid in row.JobPIDs.slice(0, 2)"
-                  :key="pid"
+                  v-for="pid in row.pid_identities.slice(0, 2)"
+                  :key="pid.pid"
                   size="small"
                   class="tag-item"
                 >
-                  {{ pid }}
+                  {{ pid.pid }}
                 </el-tag>
-                <el-tag v-if="row.JobPIDs.length > 2" size="small" type="info">
-                  +{{ row.JobPIDs.length - 2 }}
+                <el-tag v-if="row.pid_identities.length > 2" size="small" type="info">
+                  +{{ row.pid_identities.length - 2 }}
                 </el-tag>
               </div>
             </template>
           </el-table-column>
-          <el-table-column :label="$t('job.lens')" min-width="150">
+          <el-table-column :label="$t('job.desiredCollectors')" min-width="150">
             <template #default="{ row }">
               <div class="tag-list">
                 <el-tag
-                  v-for="lens in row.CollectorNames.slice(0, 2)"
+                  v-for="lens in row.desired_collectors.slice(0, 2)"
                   :key="lens"
                   size="small"
                   class="tag-item"
                 >
                   {{ lens }}
                 </el-tag>
-                <el-tag v-if="row.CollectorNames.length > 2" size="small" type="info">
-                  +{{ row.CollectorNames.length - 2 }}
+                <el-tag v-if="row.desired_collectors.length > 2" size="small" type="info">
+                  +{{ row.desired_collectors.length - 2 }}
                 </el-tag>
               </div>
             </template>
           </el-table-column>
-          <!-- <el-table-column prop="status" label="状态" width="80" fixed="right">
+          <el-table-column :label="$t('common.operation')" width="180" fixed="right">
             <template #default="{ row }">
-              <el-tag 
-                :type="row.status === 'running' ? 'success' : 'info'" 
-                size="small"
-              >
-                {{ row.status }}
-              </el-tag>
-            </template>
-          </el-table-column> -->
-          <el-table-column :label="$t('common.operation')" width="80" fixed="right">
-            <template #default="{ row }">
+              <el-button :disabled="row.state !== 'active'" @click="openCollection(row)">
+                {{ $t('job.collection') }}
+              </el-button>
               <el-button
                 type="danger"
                 :size="isMobile ? 'small' : 'default'"
@@ -225,20 +227,34 @@
           </el-select>
         </el-form-item>
 
-        <el-form-item :label="$t('job.jobType')" prop="job_type">
-          <el-radio-group v-model="createForm.job_type" class="radio-group">
-            <el-radio label="job.condor">{{ $t('job.condorJob') }}</el-radio>
-            <el-radio label="job.common">{{ $t('job.commonJob') }}</el-radio>
+        <el-form-item :label="$t('job.jobType')" prop="type">
+          <el-radio-group v-model="createForm.type" class="radio-group">
+            <el-radio value="job.condor">{{ $t('job.condorJob') }}</el-radio>
+            <el-radio value="job.common">{{ $t('job.commonJob') }}</el-radio>
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item :label="$t('job.jobId')" prop="job_id">
-          <el-input-number v-model="createForm.job_id" :min="1" style="width: 100%" />
-        </el-form-item>
+        <template v-if="createForm.type === 'job.condor'">
+          <el-form-item :label="$t('job.nativeId')" prop="native_id">
+            <el-input v-model="createForm.native_id" placeholder="172.0" />
+          </el-form-item>
+          <el-form-item label="clusterName" prop="clusterName">
+            <el-input v-model.trim="createForm.clusterName" />
+          </el-form-item>
+          <el-form-item label="clusterTag" prop="clusterTag">
+            <el-input v-model.trim="createForm.clusterTag" />
+          </el-form-item>
+          <el-form-item :label="$t('job.condorStarter')">
+            <el-input-number v-model="createForm.starter_pid" :min="1" :max="2147483647" :precision="0" />
+          </el-form-item>
+          <el-form-item :label="$t('job.condorCgroup')">
+            <el-input v-model.trim="createForm.slots_cgroup_path" placeholder="/sys/fs/cgroup/..." />
+          </el-form-item>
+        </template>
 
-        <el-form-item :label="$t('job.processId')" prop="job_pids">
+        <el-form-item :label="$t('job.processId')" prop="JobPIDs">
           <el-select
-            v-model="createForm.job_pids"
+            v-model="createForm.JobPIDs"
             multiple
             filterable
             allow-create
@@ -247,29 +263,45 @@
           />
         </el-form-item>
 
-        <el-form-item :label="$t('job.lens')" prop="lens">
+        <el-form-item :label="$t('job.lens')" prop="Lens">
           <el-select
-            v-model="createForm.lens"
+            v-model="createForm.Lens"
             multiple
             filterable
-            allow-create
-            :placeholder="$t('job.enterLensPlaceholder')"
+            :loading="createCollectorsLoading"
+            :disabled="!createForm.service_id || !!createCollectorsError"
+            :placeholder="$t('job.chooseCollectors')"
             style="width: 100%"
           >
-            <el-option label="proc_collector" value="proc_collector" />
-            <el-option label="system_collector" value="system_collector" />
-            <el-option label="network_collector" value="network_collector" />
+            <el-option v-for="name in createCollectors" :key="name" :label="name" :value="name" />
           </el-select>
-        </el-form-item>
-
-        <el-form-item v-if="createForm.job_type === 'job.condor'" :label="$t('job.slot')" prop="slot">
-          <el-input v-model="createForm.slot" :placeholder="$t('job.slotPlaceholder')" />
+          <el-alert v-if="createCollectorsError" :title="createCollectorsError" type="error" :closable="false" />
         </el-form-item>
       </el-form>
 
       <template #footer>
         <el-button @click="showCreateDialog = false">{{ $t('common.cancel') }}</el-button>
         <el-button type="primary" @click="createJob" :loading="creating">{{ $t('common.confirm') }}</el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="showCollectionDialog" :title="$t('job.collection')" :width="isMobile ? '90%' : '600px'" :close-on-click-modal="!collectionBusy">
+      <el-alert v-if="collectionError" :title="collectionError" type="warning" :closable="false" />
+      <div v-if="collection" v-loading="collectionBusy">
+        <p>{{ $t('job.jobId') }}: {{ collection.JobID }} · {{ collection.mode }}</p>
+        <p>{{ $t('job.desiredCollectors') }}: {{ collection.desired_collectors.join(', ') || '—' }}</p>
+        <p>{{ $t('job.appliedCollectors') }}: {{ collection.applied_collectors.join(', ') || '—' }}</p>
+        <p v-if="collection.draining">{{ $t('job.collectionDraining') }}</p>
+        <el-alert v-for="(error, index) in collection.errors" :key="index" :title="error.message" type="warning" :closable="false" />
+        <el-alert v-if="collectionOptionsError" :title="collectionOptionsError" type="error" :closable="false" />
+        <el-select v-model="nextCollectors" multiple filterable :disabled="!!collectionOptionsError" :placeholder="$t('job.chooseCollectors')" style="width: 100%">
+          <el-option v-for="name in collectionOptions" :key="name" :label="name" :value="name" />
+        </el-select>
+      </div>
+      <template #footer>
+        <el-button :disabled="collectionBusy" @click="refreshCollection">{{ $t('job.refreshCollection') }}</el-button>
+        <el-button :disabled="!collection || collectionBusy" @click="changeCollection('stop')">{{ $t('job.stopCollection') }}</el-button>
+        <el-button :disabled="!collection || collectionBusy" @click="changeCollection('reset')">{{ $t('job.resetCollection') }}</el-button>
+        <el-button type="primary" :disabled="!collection || collectionBusy || !nextCollectors.length || !!collectionOptionsError" @click="changeCollection('apply')">{{ $t('common.confirm') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -279,15 +311,13 @@
 import { ref, onMounted, onBeforeUnmount, computed, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { jobApi, serviceApi } from '@/api'
-import type { JobListResponse, JobCreateRequest, ServiceInfo } from '@/api'
+import { jobApi, serviceApi, triggerErrorMessage } from '@/api'
+import type { CollectionSelection, JobListResponse, JobCreateRequest, ServiceInfo } from '@/api'
 import type { JobInfo } from '@/api/job'
 
 interface JobEntry extends JobInfo {
   service_name: string
   service_id: string
-  job_id?: string
-  job_type?: string
 }
 
 const { t } = useI18n()
@@ -307,37 +337,56 @@ const currentPage = ref(1)
 const pageSize = ref(10)
 
 const formRef = ref()
-const createForm = ref<JobCreateRequest>({
+const emptyForm = () => ({
   service_id: '',
-  job_type: 'job.common',
-  job_id: 1,
-  job_pids: [],
-  lens: ['proc_collector'],
-  slot: 'slot1',
+  type: 'job.common' as JobCreateRequest['type'],
+  JobPIDs: [] as (string | number)[],
+  Lens: [] as string[],
+  native_id: '',
+  clusterName: '',
+  clusterTag: '',
+  starter_pid: undefined as number | undefined,
+  slots_cgroup_path: '',
+})
+const createForm = ref(emptyForm())
+const createCollectors = ref<string[]>([])
+const createCollectorsError = ref('')
+const createCollectorsLoading = ref(false)
+watch(() => createForm.value.service_id, async (serviceId, _, onCleanup) => {
+  let outdated = false
+  onCleanup(() => { outdated = true })
+  createForm.value.Lens = []
+  createCollectors.value = []
+  createCollectorsError.value = ''
+  createCollectorsLoading.value = !!serviceId
+  if (!serviceId) return
+  try {
+    const names = await jobApi.getCollectors(serviceId)
+    if (!outdated) createCollectors.value = names
+  } catch (error) {
+    if (!outdated) createCollectorsError.value = triggerErrorMessage(error, t('job.loadCollectorsFailed'))
+  } finally {
+    if (!outdated) createCollectorsLoading.value = false
+  }
 })
 
 const rules = computed(() => ({
   service_id: [{ required: true, message: t('job.selectServiceRequired'), trigger: 'change' }],
-  job_type: [{ required: true, message: t('job.selectTypeRequired'), trigger: 'change' }],
-  job_id: [{ required: true, message: t('job.enterJobIdRequired'), trigger: 'blur' }],
-  job_pids: [{ required: true, message: t('job.pidRequired'), trigger: 'change' }],
-  lens: [{ required: true, message: t('job.lensRequired'), trigger: 'change' }],
-  slot: [{ required: true, message: t('job.enterSlotRequired'), trigger: 'blur' }],
+  type: [{ required: true, message: t('job.selectTypeRequired'), trigger: 'change' }],
+  JobPIDs: [{ required: true, message: t('job.pidRequired'), trigger: 'change' }],
+  Lens: [{ required: true, message: t('job.lensRequired'), trigger: 'change' }],
+  native_id: [{ required: true, pattern: /^[1-9][0-9]*\.[0-9]+$/, message: t('job.nativeIdRequired'), trigger: 'blur' }],
+  clusterName: [{ required: true, message: t('job.namespaceRequired'), trigger: 'blur' }],
+  clusterTag: [{ required: true, message: t('job.namespaceRequired'), trigger: 'blur' }],
 }))
 
-const allJobs = computed(() => {
-  const jobs: JobEntry[] = []
-  jobResponses.value.forEach((response) => {
-    response.jobs.forEach((job) => {
-      jobs.push({
-        ...job,
-        service_name: response.service_name,
-        service_id: response.service_id,
-      })
-    })
-  })
-  return jobs
-})
+const visibleResponses = computed(() => jobResponses.value.filter(
+  node => selectedServiceIds.value.includes(node.service_id),
+))
+const failedNodes = computed(() => visibleResponses.value.filter(node => node.error))
+const allJobs = computed<JobEntry[]>(() => visibleResponses.value.flatMap(node =>
+  (node.jobs ?? []).map(job => ({ ...job, service_name: node.service_name, service_id: node.service_id })),
+))
 
 // 节点选择相关计算属性
 const selectedServices = computed(() => {
@@ -379,7 +428,7 @@ const pageJobs = computed(() => {
 const subtypes = computed(() => {
   const set = new Set<string>()
   allJobs.value.forEach((j) => {
-    if (j.subtype) set.add(j.subtype)
+    if (j.scheduler_type) set.add(j.scheduler_type)
   })
   return Array.from(set)
 })
@@ -387,7 +436,7 @@ const subtypes = computed(() => {
 const allLenses = computed(() => {
   const set = new Set<string>()
   allJobs.value.forEach((j) => {
-    ;(j.CollectorNames || []).forEach((l: string) => set.add(l))
+    ;(j.desired_collectors || []).forEach((l: string) => set.add(l))
   })
   return Array.from(set)
 })
@@ -398,11 +447,11 @@ const filteredJobs = computed(() => {
     if (filters.value.service_id && String(job.service_id) !== String(filters.value.service_id)) {
       return false
     }
-    if (filters.value.subtype && job.subtype !== filters.value.subtype) {
+    if (filters.value.subtype && job.scheduler_type !== filters.value.subtype) {
       return false
     }
     if (filters.value.lenses && filters.value.lenses.length > 0) {
-      const hasLens = (job.CollectorNames || []).some((l: string) =>
+      const hasLens = (job.desired_collectors || []).some((l: string) =>
         filters.value.lenses.includes(l),
       )
       if (!hasLens) return false
@@ -410,15 +459,16 @@ const filteredJobs = computed(() => {
     if (kw) {
       const found =
         (job.service_name || '').toString().toLowerCase().includes(kw) ||
-        String(job.JobID || job.job_id || '')
+        job.JobID
           .toLowerCase()
           .includes(kw) ||
-        (job.subtype || '').toString().toLowerCase().includes(kw) ||
+        job.JobNativeID.toLowerCase().includes(kw) ||
+        job.scheduler_type.toLowerCase().includes(kw) ||
         String(job.service_id || '')
           .toLowerCase()
           .includes(kw) ||
-        (job.JobPIDs || []).some((p) => String(p).toLowerCase().includes(kw)) ||
-        (job.CollectorNames || []).some((l) => String(l).toLowerCase().includes(kw))
+        job.pid_identities.some((p) => String(p.pid).toLowerCase().includes(kw)) ||
+        (job.desired_collectors || []).some((l) => String(l).toLowerCase().includes(kw))
       if (!found) return false
     }
     return true
@@ -452,9 +502,10 @@ const loadJobsForSelectedServices = async () => {
   loading.value = true
   try {
     jobResponses.value = await jobApi.getJobsByServiceIds(selectedServiceIds.value)
+    currentPage.value = 1
   } catch (error) {
-    console.error('加载作业列表失败:', error)
-    ElMessage.error(t('job.loadJobsFailed'))
+    jobResponses.value = []
+    ElMessage.error(triggerErrorMessage(error, t('job.loadJobsFailed')))
   } finally {
     loading.value = false
   }
@@ -486,52 +537,134 @@ const loadServices = async () => {
   }
 }
 
-    const createJob = async () => {
+const createJob = async () => {
+  if (!await formRef.value.validate().catch(() => false)) return
+  const form = createForm.value
+  const pids = form.JobPIDs.map(Number)
+  if (form.JobPIDs.some(pid => !/^[0-9]+$/.test(String(pid))) ||
+      pids.some(pid => !Number.isInteger(pid) || pid < 1 || pid > 2147483647)) {
+    ElMessage.error(t('job.pidInvalid'))
+    return
+  }
+  const request: JobCreateRequest = {
+    service_id: form.service_id, type: form.type, JobPIDs: pids, Lens: form.Lens,
+  }
+  if (form.type === 'job.condor') {
+    const [clusterId, procId] = form.native_id.split('.').map(Number) as [number, number]
+    if (!Number.isSafeInteger(clusterId) || !Number.isSafeInteger(procId)) {
+      ElMessage.error(t('job.nativeIdRequired'))
+      return
+    }
+    request.clusterName = form.clusterName
+    request.clusterTag = form.clusterTag
+    if (form.slots_cgroup_path && !form.slots_cgroup_path.startsWith('/')) {
+      ElMessage.error(t('job.condorCgroupInvalid'))
+      return
+    }
+    request.sub_attr = { cluster_id: clusterId, proc_id: procId }
+    if (form.starter_pid != null) request.sub_attr.starter_pid = form.starter_pid
+    if (form.slots_cgroup_path) request.sub_attr.slots_cgroup_path = form.slots_cgroup_path
+  }
+  creating.value = true
   try {
-    await formRef.value.validate()
-    creating.value = true
-
-    await jobApi.createJob(createForm.value)
+    await jobApi.createJob(request)
     ElMessage.success(t('job.createSuccess'))
     showCreateDialog.value = false
-    loadJobsForSelectedServices()
+    if (!selectedServiceIds.value.includes(request.service_id)) selectedServiceIds.value.push(request.service_id)
+    await loadJobsForSelectedServices()
   } catch (error) {
-    if (error !== false) {
-      console.error('创建作业失败:', error)
-      ElMessage.error(t('job.createFailed'))
-    }
+    ElMessage.error(triggerErrorMessage(error, t('job.createFailed')))
   } finally {
     creating.value = false
   }
 }
 
 const deleteJob = async (job: JobEntry) => {
+  const confirmed = await ElMessageBox.confirm(t('job.confirmDelete', { jobId: job.JobID }), t('common.warning'), {
+    confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel'), type: 'warning',
+  }).then(() => true, () => false)
+  if (!confirmed) return
   try {
-    await ElMessageBox.confirm(t('job.confirmDelete', { jobId: job.JobID }), t('common.warning'), {
-      confirmButtonText: t('common.confirm'),
-      cancelButtonText: t('common.cancel'),
-      type: 'warning',
-    })
-
-    await jobApi.deleteJob(job.JobID, job.service_id, job.jobtype)
+    await jobApi.deleteJob(job.JobID, job.service_id)
     ElMessage.success(t('job.deleteSuccess'))
-    loadJobsForSelectedServices()
+    await loadJobsForSelectedServices()
   } catch (error) {
-    if (error !== 'cancel') {
-      console.error('删除作业失败:', error)
-      ElMessage.error(t('job.deleteFailed'))
-    }
+    ElMessage.error(triggerErrorMessage(error, t('job.deleteFailed')))
   }
 }
 
-const resetForm = () => {
-  createForm.value = {
-    service_id: '',
-    job_type: 'job.common',
-    job_id: 1,
-    job_pids: [],
-    lens: ['proc_collector'],
-    slot: 'slot1',
+const resetForm = () => { createForm.value = emptyForm() }
+
+const showCollectionDialog = ref(false)
+const collectionJob = ref<JobEntry | null>(null)
+const collection = ref<CollectionSelection | null>(null)
+const collectionBusy = ref(false)
+const collectionError = ref('')
+const nextCollectors = ref<string[]>([])
+const collectionOptions = ref<string[]>([])
+const collectionOptionsError = ref('')
+
+const refreshCollection = async () => {
+  const job = collectionJob.value
+  if (!job || collectionBusy.value) return
+  collectionBusy.value = true
+  collectionError.value = ''
+  collectionOptionsError.value = ''
+  try {
+    const [selection, options] = await Promise.allSettled([
+      jobApi.getCollection(job.JobID, job.service_id), jobApi.getCollectors(job.service_id),
+    ])
+    if (selection.status === 'fulfilled') {
+      collection.value = selection.value
+      nextCollectors.value = [...selection.value.desired_collectors]
+    } else {
+      collection.value = null
+      collectionError.value = triggerErrorMessage(selection.reason, t('job.collectionFailed'))
+    }
+    if (options.status === 'fulfilled') {
+      collectionOptions.value = options.value
+    } else {
+      collectionOptions.value = []
+      collectionOptionsError.value = triggerErrorMessage(options.reason, t('job.loadCollectorsFailed'))
+    }
+  } finally {
+    collectionBusy.value = false
+  }
+}
+
+const openCollection = async (job: JobEntry) => {
+  if (collectionBusy.value) return
+  collectionJob.value = job
+  collection.value = null
+  nextCollectors.value = []
+  showCollectionDialog.value = true
+  await refreshCollection()
+}
+
+const changeCollection = async (action: 'apply' | 'stop' | 'reset') => {
+  const job = collectionJob.value
+  const selection = collection.value
+  if (!job || !selection || collectionBusy.value) return
+  collectionBusy.value = true
+  collectionError.value = ''
+  try {
+    if (action === 'stop') {
+      const result = await jobApi.stopJob(job.JobID, job.service_id)
+      collection.value = await jobApi.getCollection(job.JobID, job.service_id)
+      collectionError.value = result.apply_errors.map(error => error.message).join('; ')
+    } else {
+      const command = action === 'reset'
+        ? await jobApi.resetCollection(job.JobID, job.service_id)
+        : await jobApi.updateCollection(job.JobID, job.service_id, nextCollectors.value, selection.revision)
+      collection.value = command.targets.find(target => target.JobID === job.JobID) ?? null
+    }
+    nextCollectors.value = [...(collection.value?.desired_collectors ?? [])]
+    ElMessage.success(t('job.collectionAccepted'))
+    await loadJobsForSelectedServices()
+  } catch (error) {
+    collectionError.value = triggerErrorMessage(error, t('job.collectionFailed'))
+  } finally {
+    collectionBusy.value = false
   }
 }
 

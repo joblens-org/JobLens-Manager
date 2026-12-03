@@ -7,8 +7,6 @@ from .service import (
     PaginatedServicesResponse,
 )
 from .job import (
-    JobOperation,
-    CondorJobOperation,
     JobCreateRequest,
     JobInfo,
     JobListResponse,
@@ -66,8 +64,6 @@ __all__ = [
     "RegistryStats",
     "RegistryHealth",
     "PaginatedServicesResponse",
-    "JobOperation",
-    "CondorJobOperation",
     "JobCreateRequest",
     "JobInfo",
     "JobListResponse",
